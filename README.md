@@ -6,6 +6,7 @@ Free automation for [agedsocials.com](https://agedsocials.com), run by GitHub Ac
 |---|---|---|
 | `bots/uptime.py` | hourly | Key pages and checkout APIs; alerts only when something is down. |
 | `bots/health.py` | daily | Every sitemap URL, share images and APIs; reports problems only. |
+| `bots/consistency.py` | daily | Prices, facts, contact links, index safety and llms.txt agree across pages; reports problems only. |
 | `bots/indexnow.py` | daily | Sends pages changed in the last 3 days to IndexNow (Bing, Yandex). |
 | `bots/gsc_report.py` | daily | Search Console 7-day report (needs `GSC_SERVICE_ACCOUNT`). |
 | `bots/seo_audit.py` | weekly | Titles, descriptions, H1, canonical, noindex, JSON-LD, image alts, broken internal links. |
