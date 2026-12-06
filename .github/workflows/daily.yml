@@ -28,6 +28,9 @@ jobs:
           python-version: "3.12"
       - name: Health check (all pages, images, checkout APIs)
         run: python health.py
+      - name: Consistency audit (prices, facts, links, index safety, llms)
+        if: always()
+        run: python consistency.py
       - name: IndexNow ping for changed pages
         if: always()
         run: python indexnow.py
