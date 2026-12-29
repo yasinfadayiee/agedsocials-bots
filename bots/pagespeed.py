@@ -5,7 +5,7 @@ import urllib.parse
 
 from common import SITE, fetch, notify
 
-PAGES = ["/", "/aged-telegram-accounts/", "/old-telegram-channels/", "/telegram-virtual-numbers/", "/smm-panel/"]
+PAGES = ["/", "/aged-telegram-accounts/", "/old-telegram-channels/", "/old-telegram-groups/", "/telegram-virtual-numbers/"]
 key = os.environ.get("PAGESPEED_API_KEY", "")
 rows, slow = [], []
 for p in PAGES:

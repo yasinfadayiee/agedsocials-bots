@@ -21,7 +21,7 @@ from common import SITE, UA, fetch, notify, sitemap_entries
 KNOWN_TG = {"socialstore_pro", "socialstore_support", "socialstoretrust"}
 KNOWN_WA = {"447352488046"}
 SALES_TG = {"socialstore_pro", "socialstore_support"}
-TG_ALLOWED_OTHER = {"share", "addstickers", "joinchat", "iv", "setlanguage"}  # t.me utility paths, not contacts
+TG_ALLOWED_OTHER = {"share", "addstickers", "joinchat", "iv", "setlanguage", "spambot", "botfather", "fragment", "yourchannel"}  # t.me utility paths, official bots & example placeholders, not contacts
 
 errors, warnings = [], []
 
@@ -60,6 +60,7 @@ def page(path):
 
 def text_of(s):
     s = re.sub(r"<(script|style|template)[^>]*>.*?</\1>", " ", s, flags=re.S)
+    s = re.sub(r"</(?:dd|dt|tr|li|p|div|h[1-6])>", " ; ", s, flags=re.I)
     s = re.sub(r"<[^>]+>", " ", s)
     return re.sub(r"\s+", " ", html.unescape(s)).strip()
 
@@ -182,7 +183,7 @@ for r in rows:
     if r["page"]:
         add_product(r["page"])
 for sec in re.split(r"\n## ", llms):
-    if sec.startswith(("Telegram assets", "Telegram growth services", "Other platforms")):
+    if sec.startswith(("Core Telegram Asset Pages", "Telegram assets", "Telegram growth services", "Other platforms")):
         for line in sec.splitlines():
             m = re.match(r"- \[[^\]]+\]\((https?://[^)]+)\)", line)
             if m and "/academy/" not in m.group(1) and "for-sale-" not in m.group(1):
@@ -228,7 +229,8 @@ for kind, (slug, word) in KINDS.items():
     if llms_full:
         sec = re.search(rf"### [^\n]*{word}[^\n]*\n(.*?)(?=\n###|\n## |\Z)", llms_full, re.S | re.I)
         if sec:
-            prices["llms-full.txt"] = {y: float(v.replace(",", "")) for y, v in re.findall(r"- (20\d\d): \$([\d.,]+)", sec.group(1))}
+            rows_llms = re.findall(r"(?:-\s*(20\d\d):\s*\$([\d.,]+)|\|\s*(20\d\d)\s*\|\s*\$([\d.,]+)\s*\|)", sec.group(1))
+            prices["llms-full.txt"] = {(y1 or y2): float((v1 or v2).replace(",", "")) for y1, v1, y2, v2 in rows_llms}
     ref_name = "pricing table" if "pricing table" in prices else next(iter(prices), None)
     if not ref_name or not prices[ref_name]:
         err(url, "no per-year price table found on /pricing/")
@@ -332,8 +334,8 @@ for name, body in (("home", home), ("/trust/", trust), ("/pricing/", pricing)): 
     faq = " ".join(q.get("name", "") + " " + q.get("acceptedAnswer", {}).get("text", "") for d in blocks if d.get("@type") == "FAQPage" for q in d.get("mainEntity", []))
     fact_sources[name + " FAQ JSON-LD"] = faq
 FACTS = {
-    "positive reviews": r"\b(\d[\d,]*) positive\b",
-    "negative reviews": r"\b(\d[\d,]*) negative\b",
+    "positive reviews": r"\b(\d[\d,]*) positive\b|\bpositive reviews\s*;\s*(\d[\d,]*)\b",
+    "negative reviews": r"\b(\d[\d,]*) negative\b|\bnegative(?:\s*/\s*neutral)?\s*;\s*(\d[\d,]*)\b",
     "completed deals": r"\b(\d[\d,]*) (?:completed )?(?:TradeMySocials )?deals\b",
     "trading since year": r"\btrad(?:ing|ed|e) since (20\d\d)\b|\bgroups since (20\d\d)\b",
     "rating": r"\b([1-5]\.\d{1,2}) ?(?:/ ?5\b|out of 5\b|stars?\b)",
@@ -466,8 +468,9 @@ def norm(u):
 listed = {}
 for name, body in (("llms.txt", llms), ("llms-full.txt", llms_full)):
     for u in re.findall(re.escape(SITE) + r"[^\s)\]>\"',]*", body):
-        u = u.rstrip(".:;")
-        listed.setdefault(u, set()).add(name)
+        u = u.split("#", 1)[0].rstrip(".:;")
+        if u:
+            listed.setdefault(u, set()).add(name)
 sm_norm = {norm(u) for u in sitemap}
 not_in_sitemap = {}
 with cf.ThreadPoolExecutor(max_workers=12) as pool:
@@ -475,7 +478,7 @@ with cf.ThreadPoolExecutor(max_workers=12) as pool:
         src = "/".join(sorted(listed[url]))
         if st != 200:
             err(url, f"listed in {src} but returns {st}" + (f" -> {loc}" if loc else ""))
-        elif not re.search(r"\.\w{2,4}$", url.split("?")[0]) and norm(url) not in sm_norm and url != SITE + "/":
+        elif not re.search(r"\.\w{2,4}$", url.split("?")[0]) and norm(url) not in sm_norm and norm(url) not in (SITE + "/", SITE + "/order/"):
             not_in_sitemap.setdefault(src, []).append(url)
 
 for src, urls_ in not_in_sitemap.items():

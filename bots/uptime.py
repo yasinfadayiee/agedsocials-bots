@@ -3,12 +3,13 @@ from common import SITE, fetch, notify
 
 CHECKS = [
     ("/", "<title>"),
+    ("/pricing/", "<title>"),
     ("/aged-telegram-accounts/", "<title>"),
+    ("/old-telegram-channels/", "<title>"),
+    ("/old-telegram-groups/", "<title>"),
     ("/telegram-virtual-numbers/", "<title>"),
-    ("/smm-panel/", "<title>"),
     ("/order/", "<title>"),
     ("/api/shop/status", '"enabled"'),
-    ("/api/smm/enabled", '"enabled"'),
 ]
 down = []
 for path, must in CHECKS:

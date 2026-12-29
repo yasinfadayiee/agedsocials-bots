@@ -31,7 +31,7 @@ for img in sorted(images):
     if status != 200:
         problems.append(f"{status} image {img}")
 
-for path, must in (("/api/shop/status", '"enabled"'), ("/api/smm/enabled", '"enabled"')):
+for path, must in (("/api/shop/status", '"enabled"'),):
     status, body = fetch(SITE + path)
     if status != 200 or must not in body:
         problems.append(f"API {path} -> {status} {body[:120]}")
