@@ -478,7 +478,12 @@ with cf.ThreadPoolExecutor(max_workers=12) as pool:
         src = "/".join(sorted(listed[url]))
         if st != 200:
             err(url, f"listed in {src} but returns {st}" + (f" -> {loc}" if loc else ""))
-        elif not re.search(r"\.\w{2,4}$", url.split("?")[0]) and norm(url) not in sm_norm and norm(url) not in (SITE + "/", SITE + "/order/"):
+        elif (
+            not re.search(r"\.\w{2,4}$", url.split("?")[0])
+            and not url.split("?")[0].startswith(SITE + "/api/")
+            and norm(url) not in sm_norm
+            and norm(url) not in (SITE + "/", SITE + "/order/")
+        ):
             not_in_sitemap.setdefault(src, []).append(url)
 
 for src, urls_ in not_in_sitemap.items():
