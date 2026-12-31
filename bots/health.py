@@ -1,16 +1,71 @@
-"""Daily health check: every sitemap URL answers 200, key APIs respond, and share images load. Reports only problems."""
+"""Daily health check: every sitemap URL answers 200, key/AI search APIs respond, share images load, and flagship Telegram channels stay healthy. Reports only problems."""
 import concurrent.futures as cf
+import html
+import json
 import re
+import time
 
-from common import SITE, fetch, notify, sitemap_entries
+try:
+    from bots.common import SITE, fetch, notify, sitemap_entries
+except ImportError:
+    from common import SITE, fetch, notify, sitemap_entries
 
-problems = []
-entries = sitemap_entries()
-urls = [u for u, _ in entries]
+FLAGSHIP_TG_CHANNELS = (
+    "BuyOldTelegramChannel",
+    "BuyAgedTelegramGroups",
+    "BuyOldTelegramAccounts2026",
+    "StaryeKanalyTelegram",
+    "StaryeChatyTelegram",
+    "ChushouDianbaoQun",
+    "FeijihaoTelegram",
+    "EskiTelegramGruplari",
+    "ShiraQanawatTelegram",
+    "ComprarCanalTelegram",
+)
+
+FORBIDDEN_NON_TG_WORDS = (
+    "instagram",
+    "tiktok",
+    "youtube",
+    "twitter",
+    "facebook",
+    "reddit",
+    "snapchat",
+    "discord",
+    "linkedin",
+    "pinterest",
+    "threads",
+    "twitch",
+    "onlyfans",
+    "spotify",
+)
 
 
-def check(url):
-    status, body = fetch(url)
+def visible_text(html_body):
+    """Extract visible text from HTML, stripping head/script/style/meta tags."""
+    s = re.sub(r"<(head|script|style|noscript)[^>]*>.*?</\1>", " ", html_body, flags=re.S | re.I)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return re.sub(r"\s+", " ", html.unescape(s)).strip()
+
+
+def fetch_with_retries(url, *, headers=None, retries=2, retry_delay=1.0, fetch_fn=fetch, sleep_fn=time.sleep):
+    """Fetch a URL, retrying on transient network/5xx failures up to `retries` times."""
+    attempts = retries + 1
+    status, body = 0, ""
+    for attempt in range(attempts):
+        if headers is not None:
+            status, body = fetch_fn(url, headers=headers)
+        else:
+            status, body = fetch_fn(url)
+        if status != 0 and status < 500:
+            return status, body
+        if attempt < attempts - 1 and retry_delay > 0:
+            sleep_fn(retry_delay)
+    return status, body
+
+
+def check_page(url, fetch_fn=fetch):
+    status, body = fetch_fn(url)
     issues = []
     if status != 200:
         issues.append(f"{status} {url}")
@@ -20,22 +75,132 @@ def check(url):
     return issues, images
 
 
-images = set()
-with cf.ThreadPoolExecutor(max_workers=12) as pool:
-    for issues, imgs in pool.map(check, urls):
-        problems += issues
-        images.update(imgs)
+def check_agent_endpoints(site=SITE, fetch_fn=fetch):
+    """Check checkout API, AI Agent Search API (JSON & Markdown), OpenSearch, and homepage Markdown negotiation."""
+    issues = []
 
-for img in sorted(images):
-    status, _ = fetch(img, method="HEAD")
+    # 1. Existing checkout status API
+    path = "/api/shop/status"
+    status, body = fetch_fn(site + path)
+    if status != 200 or '"enabled"' not in body:
+        issues.append(f"API {path} -> {status} {body[:120]}")
+
+    # 2. Live AI Agent Search API (JSON)
+    search_json_path = "/api/search?q=old+telegram+channel"
+    status, body = fetch_fn(site + search_json_path)
     if status != 200:
-        problems.append(f"{status} image {img}")
+        issues.append(f"API {search_json_path} -> {status} {body[:120]}")
+    else:
+        try:
+            data = json.loads(body)
+        except ValueError:
+            issues.append(f"API {search_json_path} -> invalid JSON")
+        else:
+            results = data.get("results") if isinstance(data, dict) else None
+            if not isinstance(results, list) or not results:
+                issues.append(f"API {search_json_path} -> empty or missing 'results'")
 
-for path, must in (("/api/shop/status", '"enabled"'),):
-    status, body = fetch(SITE + path)
-    if status != 200 or must not in body:
-        problems.append(f"API {path} -> {status} {body[:120]}")
+    # 3. Live AI Agent Markdown Search
+    search_md_path = "/api/search?q=aged+telegram+account&format=md"
+    status, body = fetch_fn(site + search_md_path)
+    if status != 200 or "agedsocials.com" not in body:
+        issues.append(f"API {search_md_path} -> {status} (missing agedsocials.com)")
 
-print(f"checked {len(urls)} pages, {len(images)} share images: {len(problems)} problems")
-if problems:
-    notify(f"⚠️ agedsocials.com: {len(problems)} problems found", "\n".join(problems[:150]))
+    # 4. Live OpenSearch descriptor
+    opensearch_path = "/opensearch.xml"
+    status, body = fetch_fn(site + opensearch_path)
+    if status != 200 or "OpenSearchDescription" not in body:
+        issues.append(f"OpenSearch {opensearch_path} -> {status} (missing OpenSearchDescription)")
+
+    # 5. Live Markdown negotiation on homepage
+    status, body = fetch_fn(site + "/", headers={"Accept": "text/markdown"})
+    stripped = body.strip() if isinstance(body, str) else ""
+    looks_html = stripped.lower().startswith(("<!doctype", "<html"))
+    if status != 200 or not stripped or looks_html or "AgedSocials" not in stripped:
+        issues.append(f"Markdown negotiation / -> {status} (invalid or non-Markdown response)")
+
+    return issues
+
+
+def check_telegram_channel(handle, *, retries=2, retry_delay=1.0, fetch_fn=fetch, sleep_fn=time.sleep):
+    """Spot-check a public Telegram channel preview page (https://t.me/s/<handle>)."""
+    url = f"https://t.me/s/{handle}"
+    status, body = fetch_with_retries(url, retries=retries, retry_delay=retry_delay, fetch_fn=fetch_fn, sleep_fn=sleep_fn)
+    if status != 200:
+        return [f"TG channel @{handle} -> {status} {url}"]
+    txt = visible_text(body)
+    issues = []
+    if "WEB5" not in txt:
+        issues.append(f"TG channel @{handle}: missing WEB5")
+    found = [w for w in FORBIDDEN_NON_TG_WORDS if re.search(r"\b" + re.escape(w) + r"\b", txt, re.I)]
+    if found:
+        issues.append(f"TG channel @{handle}: forbidden non-TG words: {', '.join(found)}")
+    return issues
+
+
+def check_flagship_telegram_channels(
+    handles=FLAGSHIP_TG_CHANNELS,
+    *,
+    retries=2,
+    retry_delay=1.0,
+    fetch_fn=fetch,
+    sleep_fn=time.sleep,
+):
+    issues = []
+    with cf.ThreadPoolExecutor(max_workers=5) as pool:
+        futs = [
+            pool.submit(
+                check_telegram_channel,
+                h,
+                retries=retries,
+                retry_delay=retry_delay,
+                fetch_fn=fetch_fn,
+                sleep_fn=sleep_fn,
+            )
+            for h in handles
+        ]
+        for fut in futs:
+            issues.extend(fut.result())
+    return issues
+
+
+def run_health_check(
+    *,
+    site=SITE,
+    fetch_fn=fetch,
+    sitemap_fn=sitemap_entries,
+    notify_fn=notify,
+    sleep_fn=time.sleep,
+):
+    problems = []
+    entries = sitemap_fn()
+    urls = [u for u, _ in entries]
+
+    images = set()
+    with cf.ThreadPoolExecutor(max_workers=12) as pool:
+        for issues, imgs in pool.map(lambda u: check_page(u, fetch_fn=fetch_fn), urls):
+            problems.extend(issues)
+            images.update(imgs)
+
+    for img in sorted(images):
+        status, _ = fetch_fn(img, method="HEAD")
+        if status != 200:
+            problems.append(f"{status} image {img}")
+
+    problems.extend(check_agent_endpoints(site=site, fetch_fn=fetch_fn))
+    problems.extend(check_flagship_telegram_channels(fetch_fn=fetch_fn, sleep_fn=sleep_fn))
+
+    print(
+        f"checked {len(urls)} pages, {len(images)} share images, "
+        f"5 agent/API endpoints, {len(FLAGSHIP_TG_CHANNELS)} flagship TG channels: "
+        f"{len(problems)} problems"
+    )
+    for p in problems:
+        print("PROBLEM", p)
+    if problems:
+        notify_fn(f"⚠️ agedsocials.com: {len(problems)} problems found", "\n".join(problems[:150]))
+    return problems
+
+
+if __name__ == "__main__":
+    run_health_check()
