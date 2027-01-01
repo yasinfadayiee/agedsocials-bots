@@ -12,6 +12,7 @@ import datetime
 import html
 import json
 import re
+import time
 import urllib.error
 import urllib.request
 
@@ -41,15 +42,19 @@ _cache = {}
 def get(path_or_url):
     url = path_or_url if path_or_url.startswith("http") else SITE + path_or_url
     if url not in _cache:
-        st, body = fetch(url)
-        if st == 0:  # one retry on network failure
-            st, body = fetch(url)
+        st, body = 0, ""
+        for attempt in range(3):
+            st, body = fetch(url, timeout=15)
+            if st != 0:
+                break
+            if attempt < 2:
+                time.sleep(0.3)
         _cache[url] = (st, body)
     return _cache[url]
 
 
 def prefetch(urls):
-    with cf.ThreadPoolExecutor(max_workers=10) as pool:
+    with cf.ThreadPoolExecutor(max_workers=20) as pool:
         list(pool.map(get, urls))
 
 
@@ -149,25 +154,17 @@ llms = llms if llms_st == 200 else ""
 llms_full = llms_full if full_st == 200 else ""
 
 # ---------------------------------------------------------------- pricing table -> product map (live)
-rows = []  # dicts: label, price, page (path), group (path)
-telegram_services = []  # (label, path, price) rows in "Other Telegram services"
+rows = []  # dicts: label, price, page (path), direct
 sec_start = pricing.find('id="telegram-services"')
-other_start = pricing.find('id="other-platform-prices"')
-group = None
-for m in re.finditer(r"<tr[^>]*>(.*?)</tr>", pricing[sec_start:], re.S):
-    cells = m.group(1)
-    g = re.search(r'<th[^>]*colspan[^>]*>.*?href="([^"]+)"', cells, re.S)
-    if g:
-        group = g.group(1)
-        continue
-    td = re.findall(r"<td[^>]*>(.*?)</td>", cells, re.S)
-    if len(td) < 2:
-        continue
-    label = text_of(td[0])
-    link = re.search(r'href="([^"]+)"', td[0])
-    in_other = sec_start + m.start() >= other_start > 0
-    rows.append({"label": re.sub(r"\s*\(\d+ countries\)$", "", label), "price": num(text_of(td[1])),
-                 "page": link.group(1) if link else (group if in_other else None), "direct": bool(link)})
+if sec_start >= 0:
+    for m in re.finditer(r"<tr[^>]*>(.*?)</tr>", pricing[sec_start:], re.S):
+        td = re.findall(r"<td[^>]*>(.*?)</td>", m.group(1), re.S)
+        if len(td) < 2:
+            continue
+        label = text_of(td[0])
+        link = re.search(r'href="([^"]+)"', td[0])
+        rows.append({"label": re.sub(r"\s*\(\d+ countries\)$", "", label), "price": num(text_of(td[1])),
+                     "page": link.group(1) if link else None, "direct": bool(link)})
 
 # pages known to the live site as "main product pages": pricing table links + llms.txt product sections
 product_paths = []
@@ -175,7 +172,7 @@ product_paths = []
 
 def add_product(p):
     p = re.sub(r"^https?://[^/]+", "", p)
-    if p.startswith("/") and p not in product_paths and not p.startswith(("/assets/", "/smm-panel/")) and p not in ("/pricing/", "/trust/", "/"):
+    if p.startswith("/") and p not in product_paths and not p.startswith("/assets/") and p not in ("/pricing/", "/trust/", "/"):
         product_paths.append(p)
 
 
@@ -183,7 +180,7 @@ for r in rows:
     if r["page"]:
         add_product(r["page"])
 for sec in re.split(r"\n## ", llms):
-    if sec.startswith(("Core Telegram Asset Pages", "Telegram assets", "Telegram growth services", "Other platforms")):
+    if sec.startswith(("Core Telegram Asset Pages", "Telegram assets", "Telegram growth services")):
         for line in sec.splitlines():
             m = re.match(r"- \[[^\]]+\]\((https?://[^)]+)\)", line)
             if m and "/academy/" not in m.group(1) and "for-sale-" not in m.group(1):
@@ -249,11 +246,15 @@ for kind, (slug, word) in KINDS.items():
     low, high = min(ref.values()), max(ref.values())
     lo_year, hi_year = min(ref, key=ref.get), max(ref, key=ref.get)
     got = []
-    m = re.search(rf"\[[^\]]*\]\({re.escape(url)}\)[^\n]*?from \$(\d[\d.,]*)", llms)
+    m = re.search(rf"\[[^\]]*\]\({re.escape(url)}\)[^\n]*?from \$(\d[\d.,]*)", llms, re.I)
     got.append(("llms.txt link line", float(m.group(1)) if m else None, None))
-    m = re.search(rf"{word} \$(\d+)-\$(\d+) \((\d{{4}})-(\d{{4}})\)", llms)
+    m = re.search(rf"{word} \((\d{{4}})[-–](\d{{4}}),\s*\$(\d+)[-–]\$(\d+)\)", llms, re.I)
     if m:
-        got.append(("llms.txt key facts", float(m.group(1)), float(m.group(2))))
+        got.append(("llms.txt key facts", float(m.group(3)), float(m.group(4))))
+    else:
+        m = re.search(rf"{word} \$(\d+)[-–]\$(\d+) \((\d{{4}})[-–](\d{{4}})\)", llms, re.I)
+        if m:
+            got.append(("llms.txt key facts", float(m.group(1)), float(m.group(2))))
     m = re.search(rf"{kind} cost\?[^\n]*?[Ff]rom \$(\d+) \((\d{{4}})\) to \$(\d+) \((\d{{4}})\)", llms_full)
     if m:
         got.append(("llms-full.txt FAQ", float(m.group(1)), float(m.group(3))))
@@ -450,15 +451,34 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def probe(url):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+def _probe_once(url, method):
+    req = urllib.request.Request(url, method=method, headers={"User-Agent": UA})
     try:
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as r:
-            return url, r.status, ""
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as r:
+            return r.status, ""
     except urllib.error.HTTPError as e:
-        return url, e.code, e.headers.get("Location", "")
+        return e.code, e.headers.get("Location", "")
     except Exception as e:  # noqa: BLE001
-        return url, 0, str(e)[:60]
+        return 0, str(e)[:60]
+
+
+def probe(url):
+    if url in _cache and _cache[url][0] == 200:
+        return url, 200, ""
+    # Prefer HEAD for speed; fall back to GET on 405/501 (and /mcp, which only handles GET/POST).
+    methods = ("GET",) if url.split("?", 1)[0].rstrip("/") == SITE + "/mcp" else ("HEAD", "GET")
+    st, loc = 0, ""
+    for method in methods:
+        for attempt in range(3):
+            st, loc = _probe_once(url, method)
+            if st != 0:
+                break
+            if attempt < 2:
+                time.sleep(0.3)
+        if method == "HEAD" and st in (405, 501):
+            continue
+        break
+    return url, st, loc
 
 
 def norm(u):
@@ -468,12 +488,12 @@ def norm(u):
 listed = {}
 for name, body in (("llms.txt", llms), ("llms-full.txt", llms_full)):
     for u in re.findall(re.escape(SITE) + r"[^\s)\]>\"',]*", body):
-        u = u.split("#", 1)[0].rstrip(".:;")
+        u = u.split("#", 1)[0].rstrip(".:;").replace("{query}", "old+telegram+channel")
         if u:
             listed.setdefault(u, set()).add(name)
 sm_norm = {norm(u) for u in sitemap}
 not_in_sitemap = {}
-with cf.ThreadPoolExecutor(max_workers=12) as pool:
+with cf.ThreadPoolExecutor(max_workers=20) as pool:
     for url, st, loc in pool.map(probe, sorted(listed)):
         src = "/".join(sorted(listed[url]))
         if st != 200:
@@ -482,7 +502,7 @@ with cf.ThreadPoolExecutor(max_workers=12) as pool:
             not re.search(r"\.\w{2,4}$", url.split("?")[0])
             and not url.split("?")[0].startswith(SITE + "/api/")
             and norm(url) not in sm_norm
-            and norm(url) not in (SITE + "/", SITE + "/order/")
+            and norm(url) not in (SITE + "/", SITE + "/order/", SITE + "/mcp/")
         ):
             not_in_sitemap.setdefault(src, []).append(url)
 

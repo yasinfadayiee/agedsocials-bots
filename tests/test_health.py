@@ -7,7 +7,7 @@ from bots import health
 
 class HealthBotTests(unittest.TestCase):
     def test_agent_endpoints_all_pass(self):
-        def fake_fetch(url, headers=None):
+        def fake_fetch(url, method="GET", data=None, headers=None):
             if url.endswith("/api/shop/status"):
                 return 200, '{"enabled":true}'
             if url.endswith("/api/search?q=old+telegram+channel"):
@@ -18,13 +18,22 @@ class HealthBotTests(unittest.TestCase):
                 return 200, '<?xml version="1.0"?><OpenSearchDescription></OpenSearchDescription>'
             if url.endswith("/") and headers == {"Accept": "text/markdown"}:
                 return 200, "# AgedSocials — Pure Telegram Assets\n"
+            if url.endswith("/mcp") and method == "POST":
+                req = json.loads(data.decode("utf-8"))
+                if req.get("method") == "initialize":
+                    return 200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}})
+                if req.get("method") == "tools/list":
+                    tools = [{"name": n} for n in health.EXPECTED_MCP_TOOLS]
+                    return 200, json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}})
+            if url.endswith("/.well-known/agent-card.json"):
+                return 200, json.dumps({"name": "AgedSocials", "interfaces": [{"url": "https://agedsocials.com/mcp"}]})
             return 404, "not found"
 
         issues = health.check_agent_endpoints(site="https://agedsocials.com", fetch_fn=fake_fetch)
         self.assertEqual(issues, [])
 
     def test_agent_endpoints_catch_failures(self):
-        def fake_fetch(url, headers=None):
+        def fake_fetch(url, method="GET", data=None, headers=None):
             if url.endswith("/api/shop/status"):
                 return 503, "down"
             if url.endswith("/api/search?q=old+telegram+channel"):
@@ -35,18 +44,29 @@ class HealthBotTests(unittest.TestCase):
                 return 200, "<xml>wrong</xml>"
             if url.endswith("/") and headers == {"Accept": "text/markdown"}:
                 return 200, "<!doctype html><html><title>AgedSocials</title></html>"
+            if url.endswith("/mcp") and method == "POST":
+                req = json.loads(data.decode("utf-8"))
+                if req.get("method") == "initialize":
+                    return 200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}})
+                if req.get("method") == "tools/list":
+                    return 200, json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search_agedsocials"}]}})
+            if url.endswith("/.well-known/agent-card.json"):
+                return 200, json.dumps({"name": "WrongBrand"})
             return 404, ""
 
         issues = health.check_agent_endpoints(site="https://agedsocials.com", fetch_fn=fake_fetch)
-        self.assertEqual(len(issues), 5)
+        self.assertEqual(len(issues), 8)
         self.assertTrue(any("/api/shop/status" in i for i in issues))
         self.assertTrue(any("empty or missing 'results'" in i for i in issues))
         self.assertTrue(any("format=md" in i for i in issues))
         self.assertTrue(any("opensearch.xml" in i for i in issues))
         self.assertTrue(any("Markdown negotiation" in i for i in issues))
+        self.assertTrue(any("initialize -> missing protocolVersion" in i for i in issues))
+        self.assertTrue(any("missing tools:" in i for i in issues))
+        self.assertTrue(any("agent-card.json" in i for i in issues))
 
     def test_agent_search_invalid_json(self):
-        def fake_fetch(url, headers=None):
+        def fake_fetch(url, method="GET", data=None, headers=None):
             if url.endswith("/api/search?q=old+telegram+channel"):
                 return 200, "{not-json"
             if url.endswith("/api/shop/status"):
@@ -57,11 +77,34 @@ class HealthBotTests(unittest.TestCase):
                 return 200, "<OpenSearchDescription/>"
             if url.endswith("/") and headers == {"Accept": "text/markdown"}:
                 return 200, "# AgedSocials"
+            if url.endswith("/mcp") and method == "POST":
+                req = json.loads(data.decode("utf-8"))
+                if req.get("method") == "initialize":
+                    return 200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}})
+                if req.get("method") == "tools/list":
+                    tools = [{"name": n} for n in health.EXPECTED_MCP_TOOLS]
+                    return 200, json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}})
+            if url.endswith("/.well-known/agent-card.json"):
+                return 200, json.dumps({"name": "AgedSocials", "mcp": "https://agedsocials.com/mcp"})
             return 404, ""
 
         issues = health.check_agent_endpoints(site="https://agedsocials.com", fetch_fn=fake_fetch)
         self.assertEqual(len(issues), 1)
         self.assertIn("invalid JSON", issues[0])
+
+    def test_check_page_retries_once_on_status_zero(self):
+        calls = []
+
+        def flaky_fetch(url):
+            calls.append(url)
+            if len(calls) == 1:
+                return 0, "transient timeout"
+            return 200, '<html><head><title>OK</title><meta property="og:image" content="https://agedsocials.com/og.png"></head></html>'
+
+        issues, images = health.check_page("https://agedsocials.com/", fetch_fn=flaky_fetch, sleep_fn=lambda _: None)
+        self.assertEqual(issues, [])
+        self.assertEqual(images, ["https://agedsocials.com/og.png"])
+        self.assertEqual(len(calls), 2)
 
     def test_telegram_channel_ignores_head_twitter_meta_and_checks_visible_text(self):
         html_body = (
